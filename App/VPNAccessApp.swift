@@ -36,11 +36,10 @@ struct VPNAccessApp: App {
             VPNAccessSettingsView(backend: LocalBackend()) {
                 AgentSection()
             }
-            .frame(width: 440)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 440, idealWidth: 480, minHeight: 360, idealHeight: 640)
             .onAppear { LocationAccess.shared.requestIfNeeded() }
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
     }
 }
 
