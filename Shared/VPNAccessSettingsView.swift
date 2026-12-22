@@ -1,30 +1,51 @@
 import AppKit
 import SwiftUI
 
+/// 設定の画面のモデル。設定は手元の値を正として画面に結び付け、変更は順に 1 つずつ保存する。
+/// SSID や VPN の状態はアプリの外で変わるので、画面が出ている間だけ読み直す。
 @MainActor
 @Observable
 final class VPNAccessModel {
-    private(set) var snapshot: VPNAccessSnapshot?
+    /// 最初の読み込みが済むまでは nil。空の設定で上書きしないよう、それまでは編集させない。
+    private(set) var config: VPNAccessConfig?
+    private(set) var ssid: String?
+    private(set) var locationAuthorized = true
+    private(set) var services: [String] = []
+    private(set) var statuses: [String: VPNStatus] = [:]
     private(set) var agentUnavailable = false
-    var errorMessage: String?
+    private(set) var errorMessage: String?
 
     @ObservationIgnored private let backend: VPNAccessBackend
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var isSaving = false
+    @ObservationIgnored private var needsSave = false
 
     init(backend: VPNAccessBackend) {
         self.backend = backend
-        Task { await refresh() }
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+    }
+
+    func status(of service: String) -> VPNStatus {
+        statuses[service] ?? .unknown
+    }
+
+    /// 画面が出ている間、外の状態を読み直す。
+    func run() async {
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(2))
         }
     }
 
-    var config: VPNAccessConfig { snapshot?.config ?? VPNAccessConfig() }
-    var ssid: String? { snapshot?.ssid }
-
     func refresh() async {
         do {
-            snapshot = try await backend.snapshot()
+            let snapshot = try await backend.snapshot()
+            ssid = snapshot.ssid
+            locationAuthorized = snapshot.locationAuthorized
+            services = snapshot.services
+            statuses = snapshot.statuses
+            // 保存が済んでいない間は、手元の設定のほうが新しい。
+            if !isSaving && !needsSave {
+                config = snapshot.config
+            }
             agentUnavailable = false
         } catch is AgentUnavailableError {
             agentUnavailable = true
@@ -33,37 +54,56 @@ final class VPNAccessModel {
         }
     }
 
-    func update(_ change: (inout VPNAccessConfig) -> Void) async {
-        var config = config
+    func update(_ change: (inout VPNAccessConfig) -> Void) {
+        guard var config else { return }
         change(&config)
-        do {
-            try await backend.save(config)
-            errorMessage = nil
-        } catch {
-            errorMessage = "保存できませんでした: \(error.localizedDescription)"
-        }
-        await refresh()
+        self.config = config
+        save()
     }
 
-    func updateRule(_ id: VPNAccessRule.ID, _ change: @escaping (inout VPNAccessRule) -> Void) async {
-        await update { config in
-            if let index = config.rules.firstIndex(where: { $0.id == id }) {
-                change(&config.rules[index])
+    func rule(_ id: VPNAccessRule.ID) -> Binding<VPNAccessRule>? {
+        guard config?.rules.contains(where: { $0.id == id }) == true else { return nil }
+        return Binding(
+            get: { [weak self] in self?.config?.rules.first { $0.id == id } ?? VPNAccessRule() },
+            set: { [weak self] rule in
+                self?.update { config in
+                    if let index = config.rules.firstIndex(where: { $0.id == id }) {
+                        config.rules[index] = rule
+                    }
+                }
             }
-        }
+        )
     }
 
     func toggleConnection(_ service: String) async {
-        let connect = snapshot?.status(of: service) != .connected
+        let connect = status(of: service) != .connected
         let ok = (try? await backend.setConnected(connect, service: service)) ?? false
         errorMessage = ok ? nil : "\(service) を切り替えられませんでした"
         await refresh()
+    }
+
+    /// 保存中に変わったら、済んでから最新の設定をもう一度保存する。
+    private func save() {
+        needsSave = true
+        guard !isSaving else { return }
+        isSaving = true
+        Task {
+            while needsSave, let config {
+                needsSave = false
+                do {
+                    try await backend.save(config)
+                    errorMessage = nil
+                } catch {
+                    errorMessage = "保存できませんでした: \(error.localizedDescription)"
+                }
+            }
+            isSaving = false
+        }
     }
 }
 
 struct VPNAccessSettingsView<Header: View>: View {
     @State private var model: VPNAccessModel
-    @State private var editing: VPNAccessRule.ID?
     private let header: Header
 
     init(backend: VPNAccessBackend, @ViewBuilder header: () -> Header) {
@@ -72,16 +112,32 @@ struct VPNAccessSettingsView<Header: View>: View {
     }
 
     var body: some View {
-        if let id = editing, let rule = model.config.rules.first(where: { $0.id == id }) {
-            RuleEditor(rule: rule, model: model) { editing = nil }
-        } else {
-            list
+        NavigationStack {
+            RuleList(model: model, header: header)
+                .navigationDestination(for: VPNAccessRule.ID.self) { id in
+                    if let rule = model.rule(id) {
+                        RuleEditor(rule: rule, model: model)
+                    }
+                }
         }
+        .task { await model.run() }
     }
+}
 
-    private var list: some View {
+private struct RuleList<Header: View>: View {
+    let model: VPNAccessModel
+    let header: Header
+
+    var body: some View {
         Form {
             header
+
+            if let message = model.errorMessage {
+                Section {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
 
             if model.agentUnavailable {
                 Section {
@@ -90,61 +146,48 @@ struct VPNAccessSettingsView<Header: View>: View {
                 }
             }
 
-            Section("今の Wi-Fi") {
-                if let snapshot = model.snapshot, !snapshot.locationAuthorized {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("位置情報サービスが許可されていないため、SSID を読めません。VPN Access を開いて許可してください。")
-                        HStack {
-                            Button("VPN Access を開く", action: openApp)
-                            Button("位置情報サービスの設定を開く") {
-                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")!)
-                            }
-                        }
+            Section {
+                LabeledContent("SSID") {
+                    Text(model.ssid ?? "読めない／未接続")
+                }
+                if !model.locationAuthorized {
+                    Button("VPN Access を開いて許可する", action: openApp)
+                    Button("位置情報サービスの設定を開く") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")!)
                     }
                 }
-                LabeledContent("SSID") {
-                    HStack {
-                        Text(model.ssid ?? "（読めない／未接続）")
-                        Button {
-                            Task { await model.refresh() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("読み直す")
-                    }
+            } header: {
+                Text("今の Wi-Fi")
+            } footer: {
+                if !model.locationAuthorized {
+                    Text("位置情報サービスが許可されていないため、SSID を読めません。")
                 }
             }
 
             Section {
-                if model.config.rules.isEmpty {
-                    Text("ルールがありません").foregroundStyle(.secondary)
-                }
-                ForEach(model.config.rules) { rule in
-                    Button {
-                        editing = rule.id
-                    } label: {
-                        RuleRow(rule: rule, model: model)
+                if let rules = model.config?.rules {
+                    ForEach(rules) { rule in
+                        NavigationLink(value: rule.id) {
+                            RuleRow(rule: rule, model: model)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .onDelete { offsets in
+                        model.update { $0.rules.remove(atOffsets: offsets) }
+                    }
+                    .onMove { source, destination in
+                        model.update { $0.rules.move(fromOffsets: source, toOffset: destination) }
+                    }
+                } else {
+                    ProgressView()
                 }
                 Button("ルールを追加") {
-                    let rule = VPNAccessRule(service: model.snapshot?.services.first ?? "")
-                    Task {
-                        await model.update { $0.rules.append(rule) }
-                        editing = rule.id
-                    }
+                    model.update { $0.rules.append(VPNAccessRule(service: model.services.first ?? "")) }
                 }
+                .disabled(model.config == nil)
             } header: {
                 Text("ルール")
             } footer: {
                 Text("対象の URL（`github.com/owner` など）に当てはまる操作で、そのルールの VPN を使います。上のルールから順に調べ、URL が空のルールはすべてに当てはまります。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let message = model.errorMessage {
-                Text(message).foregroundStyle(.red)
             }
         }
         .formStyle(.grouped)
@@ -156,175 +199,116 @@ struct VPNAccessSettingsView<Header: View>: View {
     }
 }
 
-/// 一覧の 1 行。条件をまとめて出し、押すと編集画面を開く。
+/// 一覧の 1 行。条件をまとめて出す。
 private struct RuleRow: View {
     let rule: VPNAccessRule
     let model: VPNAccessModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(rule.title.isEmpty ? "名前なし" : rule.title)
-                Group {
-                    Text("対象: \(rule.urls.isEmpty ? "すべての URL" : rule.urls.joined(separator: "、"))")
-                    Text("VPN: \(rule.service.isEmpty ? "未設定" : rule.service)・不要な SSID: \(rule.directSSIDs.isEmpty ? "なし" : rule.directSSIDs.joined(separator: "、"))")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
+        LabeledContent {
             if !rule.service.isEmpty {
                 let needs = rule.needsVPN(onSSID: model.ssid)
                 Text(needs ? "VPN が必要" : "VPN 不要")
-                    .font(.caption)
                     .foregroundStyle(needs ? .orange : .green)
             }
-            Image(systemName: "chevron.right")
-                .foregroundStyle(.tertiary)
+        } label: {
+            Text(rule.title.isEmpty ? "名前なし" : rule.title)
+            Text("対象: \(rule.urls.isEmpty ? "すべての URL" : rule.urls.joined(separator: "、"))")
+            Text("VPN: \(rule.service.isEmpty ? "未設定" : rule.service)・不要な SSID: \(rule.directSSIDs.isEmpty ? "なし" : rule.directSSIDs.joined(separator: "、"))")
         }
-        .contentShape(.rect)
     }
 }
 
 private struct RuleEditor: View {
-    let rule: VPNAccessRule
+    @Binding var rule: VPNAccessRule
     let model: VPNAccessModel
-    let close: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Form {
             Section {
-                Button("ルールの一覧に戻る", systemImage: "chevron.left", action: close)
-                    .buttonStyle(.borderless)
-            }
-
-            Section {
-                CommitField(title: "名前", value: rule.name) { name in
-                    Task { await model.updateRule(rule.id) { $0.name = name } }
-                }
-
-                let services = model.snapshot?.services ?? []
-                if services.isEmpty {
-                    Text("VPN サービスが見つかりません。システム設定の「VPN」で追加してください。")
-                        .foregroundStyle(.secondary)
+                TextField("名前", text: $rule.name, prompt: Text(rule.service))
+                if model.services.isEmpty {
+                    LabeledContent("使う VPN") {
+                        Text("見つかりません")
+                    }
                 } else {
-                    Picker("使う VPN", selection: Binding(
-                        get: { rule.service },
-                        set: { name in Task { await model.updateRule(rule.id) { $0.service = name } } }
-                    )) {
+                    Picker("使う VPN", selection: $rule.service) {
                         if rule.service.isEmpty {
                             Text("選んでください").tag("")
                         }
-                        ForEach(services, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.services, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                if !rule.service.isEmpty, let status = model.snapshot?.status(of: rule.service) {
+                if !rule.service.isEmpty {
+                    let status = model.status(of: rule.service)
                     LabeledContent("状態") {
-                        HStack {
-                            Text(status.label)
-                            Button(status == .connected ? "切断" : "接続") {
-                                Task { await model.toggleConnection(rule.service) }
-                            }
-                            .disabled(status == .connecting || status == .disconnecting || status == .unknown)
-                        }
+                        Text(status.label)
                     }
+                    Button(status == .connected ? "切断" : "接続") {
+                        Task { await model.toggleConnection(rule.service) }
+                    }
+                    .disabled(status == .connecting || status == .disconnecting || status == .unknown)
                 }
                 LabeledContent("今の Wi-Fi で") {
                     let needs = rule.needsVPN(onSSID: model.ssid)
                     Text(needs ? "VPN が必要" : "VPN 不要")
                         .foregroundStyle(needs ? .orange : .green)
                 }
-            }
-
-            Section {
-                EditableList(title: "対象の URL", items: rule.urls, empty: "すべての URL", placeholder: "github.com/owner") { urls in
-                    Task { await model.updateRule(rule.id) { $0.urls = urls } }
+            } footer: {
+                if model.services.isEmpty {
+                    Text("VPN サービスはシステム設定の「VPN」で追加してください。")
                 }
             }
 
-            Section {
-                EditableList(title: "VPN 不要の SSID", items: rule.directSSIDs, empty: "登録なし", placeholder: "SSID") { ssids in
-                    Task { await model.updateRule(rule.id) { $0.directSSIDs = ssids } }
+            StringListSection(title: "対象の URL", items: $rule.urls, placeholder: "github.com/owner") {
+                Text("空なら、すべての URL に当てはまります。")
+            }
+
+            StringListSection(title: "VPN 不要の SSID", items: $rule.directSSIDs, placeholder: "SSID") {
+                if let ssid = model.ssid, !rule.directSSIDs.contains(ssid) {
+                    Button("今の SSID（\(ssid)）を足す") { rule.directSSIDs.append(ssid) }
                 }
-                Button("今の SSID を VPN 不要に登録") {
-                    if let ssid = model.ssid {
-                        Task { await model.updateRule(rule.id) { $0.directSSIDs.append(ssid) } }
-                    }
-                }
-                .disabled(model.ssid == nil || !rule.needsVPN(onSSID: model.ssid))
             }
 
             Section {
                 Button("ルールを削除", role: .destructive) {
-                    close()
-                    Task { await model.update { $0.rules.removeAll { $0.id == rule.id } } }
+                    let id = rule.id
+                    dismiss()
+                    model.update { $0.rules.removeAll { $0.id == id } }
                 }
-            }
-
-            if let message = model.errorMessage {
-                Text(message).foregroundStyle(.red)
             }
         }
         .formStyle(.grouped)
+        .navigationTitle(rule.title.isEmpty ? "ルール" : rule.title)
     }
 }
 
-/// 2 秒ごとの読み直しで入力中の文字が消えないよう、確定したときだけ保存する。
-private struct CommitField: View {
+/// 文字列の一覧を、1 項目 1 行で編集する。
+private struct StringListSection<Footer: View>: View {
     let title: String
-    let value: String
-    let commit: (String) -> Void
-    @State private var text = ""
-
-    var body: some View {
-        TextField(title, text: $text)
-            .onAppear { text = value }
-            .onChange(of: value) { text = value }
-            .onSubmit { if text != value { commit(text) } }
-    }
-}
-
-private struct EditableList: View {
-    let title: String
-    let items: [String]
-    let empty: String
+    @Binding var items: [String]
     let placeholder: String
-    let save: ([String]) -> Void
+    @ViewBuilder let footer: Footer
     @State private var newItem = ""
 
     var body: some View {
-        LabeledContent(title) {
-            VStack(alignment: .trailing) {
-                if items.isEmpty {
-                    Text(empty).foregroundStyle(.secondary)
-                }
-                ForEach(items, id: \.self) { item in
-                    HStack {
-                        Text(item)
-                        Button(role: .destructive) {
-                            save(items.filter { $0 != item })
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("外す")
-                    }
-                }
-                HStack {
-                    TextField(placeholder, text: $newItem)
-                        .onSubmit(add)
-                    Button("追加", action: add)
-                        .disabled(newItem.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+        Section {
+            ForEach(items, id: \.self) { item in
+                Text(item)
             }
+            .onDelete { items.remove(atOffsets: $0) }
+            TextField("追加", text: $newItem, prompt: Text(placeholder))
+                .onSubmit {
+                    let item = newItem.trimmingCharacters(in: .whitespacesAndNewlines)
+                    newItem = ""
+                    if !item.isEmpty, !items.contains(item) { items.append(item) }
+                }
+        } header: {
+            Text(title)
+        } footer: {
+            footer
         }
-    }
-
-    private func add() {
-        let item = newItem.trimmingCharacters(in: .whitespacesAndNewlines)
-        newItem = ""
-        guard !item.isEmpty, !items.contains(item) else { return }
-        save(items + [item])
     }
 }
 

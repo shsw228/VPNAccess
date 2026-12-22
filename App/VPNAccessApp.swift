@@ -61,26 +61,26 @@ struct AgentSection: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        Section("常駐プロセス") {
+        Section {
             LabeledContent("状態") {
                 Text(label)
             }
-            HStack {
-                if status == .enabled {
-                    Button("無効にする") { change { try PerchAgent.setEnabled(false, plistName: VPNAccessAgentInfo.plistName) } }
-                } else {
-                    Button("有効にする") { change { try PerchAgent.setEnabled(true, plistName: VPNAccessAgentInfo.plistName) } }
-                }
-                if status == .requiresApproval {
-                    Button("ログイン項目を開く") { SMAppService.openSystemSettingsLoginItems() }
-                }
+            if status == .enabled {
+                Button("無効にする") { change { try PerchAgent.setEnabled(false, plistName: VPNAccessAgentInfo.plistName) } }
+            } else {
+                Button("有効にする") { change { try PerchAgent.setEnabled(true, plistName: VPNAccessAgentInfo.plistName) } }
             }
-            Text("Perch の画面とメニューは、常駐プロセスを通して SSID と VPN を扱います。常駐プロセスは問い合わせがあったときだけ起動します。既定で有効で、無効にすると自動では有効に戻しません。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if status == .requiresApproval {
+                Button("ログイン項目を開く") { SMAppService.openSystemSettingsLoginItems() }
+            }
             if let errorMessage {
-                Text(errorMessage).foregroundStyle(.red)
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
             }
+        } header: {
+            Text("常駐プロセス")
+        } footer: {
+            Text("Perch の画面とメニューは、常駐プロセスを通して SSID と VPN を扱います。常駐プロセスは問い合わせがあったときだけ起動します。既定で有効で、無効にすると自動では有効に戻しません。")
         }
         .onAppear { status = service.status }
     }
