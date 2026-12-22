@@ -1,41 +1,98 @@
 import AppKit
 import SwiftUI
 
-/// 設定の画面のモデル。設定は手元の値を正として画面に結び付け、変更は順に 1 つずつ保存する。
-/// SSID や VPN の状態はアプリの外で変わるので、画面が出ている間だけ読み直す。
+/// 設定と状態の持ち主。プロセスに 1 つだけ作り、どの画面もこれを表示する（画面を開き直しても読み直さない）。
 @MainActor
 @Observable
 final class VPNAccessModel {
-    /// 最初の読み込みが済むまでは nil。空の設定で上書きしないよう、それまでは編集させない。
-    private(set) var config: VPNAccessConfig?
-    private(set) var ssid: String?
-    private(set) var locationAuthorized = true
-    private(set) var services: [String] = []
-    private(set) var statuses: [String: VPNStatus] = [:]
-    private(set) var agentUnavailable = false
-    private(set) var errorMessage: String?
+    private static var shared: VPNAccessModel?
+
+    static func shared(backend: VPNAccessBackend) -> VPNAccessModel {
+        if let shared { return shared }
+        let model = VPNAccessModel(backend: backend)
+        shared = model
+        return model
+    }
+
+    /// 設定。読み終わるまでは編集させない（空の設定で上書きしないため）。
+    enum ConfigState {
+        case loading
+        case loaded(VPNAccessConfig)
+        case agentUnavailable
+        case failed(String)
+    }
+
+    /// SSID と VPN の状態。アプリの外で変わるので、画面が出ている間は読み直す。
+    enum EnvironmentState {
+        case unknown
+        case known(VPNAccessSnapshot)
+        case agentUnavailable
+        case failed(String)
+    }
+
+    /// 保存。保存中に設定が変わったら、済んでから最新の設定をもう一度保存する。
+    enum SaveState {
+        case idle
+        case saving
+        case savingAgain
+        case failed(String)
+    }
+
+    enum ConnectionState {
+        case idle
+        case failed(String)
+    }
+
+    private(set) var configState = ConfigState.loading
+    private(set) var environment = EnvironmentState.unknown
+    private(set) var saveState = SaveState.idle
+    private(set) var connectionState = ConnectionState.idle
 
     @ObservationIgnored private let backend: VPNAccessBackend
-    @ObservationIgnored private var isSaving = false
-    @ObservationIgnored private var needsSave = false
 
-    init(backend: VPNAccessBackend) {
+    private init(backend: VPNAccessBackend) {
         self.backend = backend
     }
 
-    func status(of service: String) -> VPNStatus {
-        statuses[service] ?? .unknown
+    var config: VPNAccessConfig? {
+        if case .loaded(let config) = configState { config } else { nil }
     }
 
-    /// 設定を先に出し、画面が出ている間は外の状態を読み直す。
-    func run() async {
-        if config == nil {
+    private var snapshot: VPNAccessSnapshot? {
+        if case .known(let snapshot) = environment { snapshot } else { nil }
+    }
+
+    var ssid: String? { snapshot?.ssid }
+    var locationAuthorized: Bool { snapshot?.locationAuthorized ?? true }
+    var services: [String] { snapshot?.services ?? [] }
+
+    func status(of service: String) -> VPNStatus {
+        snapshot?.status(of: service) ?? .unknown
+    }
+
+    var agentUnavailable: Bool {
+        if case .agentUnavailable = configState { return true }
+        if case .agentUnavailable = environment { return true }
+        return false
+    }
+
+    var errorMessage: String? {
+        if case .failed(let message) = saveState { return message }
+        if case .failed(let message) = connectionState { return message }
+        if case .failed(let message) = configState { return message }
+        if case .failed(let message) = environment { return message }
+        return nil
+    }
+
+    /// 画面が出ている間だけ呼び続ける（`.task` から）。設定はまだなら先に読み、外の状態は 2 秒ごとに読み直す。
+    func keepFresh() async {
+        if case .loading = configState {
             do {
-                config = try await backend.config()
+                configState = .loaded(try await backend.config())
             } catch is AgentUnavailableError {
-                agentUnavailable = true
+                configState = .agentUnavailable
             } catch {
-                errorMessage = error.localizedDescription
+                configState = .failed(error.localizedDescription)
             }
         }
         while !Task.isCancelled {
@@ -47,26 +104,23 @@ final class VPNAccessModel {
     func refresh() async {
         do {
             let snapshot = try await backend.snapshot()
-            ssid = snapshot.ssid
-            locationAuthorized = snapshot.locationAuthorized
-            services = snapshot.services
-            statuses = snapshot.statuses
+            environment = .known(snapshot)
+            switch saveState {
+            case .idle, .failed: configState = .loaded(snapshot.config)
             // 保存が済んでいない間は、手元の設定のほうが新しい。
-            if !isSaving && !needsSave {
-                config = snapshot.config
+            case .saving, .savingAgain: break
             }
-            agentUnavailable = false
         } catch is AgentUnavailableError {
-            agentUnavailable = true
+            environment = .agentUnavailable
         } catch {
-            errorMessage = error.localizedDescription
+            environment = .failed(error.localizedDescription)
         }
     }
 
     func update(_ change: (inout VPNAccessConfig) -> Void) {
         guard var config else { return }
         change(&config)
-        self.config = config
+        configState = .loaded(config)
         save()
     }
 
@@ -87,36 +141,49 @@ final class VPNAccessModel {
     func toggleConnection(_ service: String) async {
         let connect = status(of: service) != .connected
         let ok = (try? await backend.setConnected(connect, service: service)) ?? false
-        errorMessage = ok ? nil : "\(service) を切り替えられませんでした"
+        connectionState = ok ? .idle : .failed("\(service) を切り替えられませんでした")
         await refresh()
     }
 
-    /// 保存中に変わったら、済んでから最新の設定をもう一度保存する。
     private func save() {
-        needsSave = true
-        guard !isSaving else { return }
-        isSaving = true
-        Task {
-            while needsSave, let config {
-                needsSave = false
-                do {
-                    try await backend.save(config)
-                    errorMessage = nil
-                } catch {
-                    errorMessage = "保存できませんでした: \(error.localizedDescription)"
-                }
-            }
-            isSaving = false
+        switch saveState {
+        case .saving, .savingAgain:
+            saveState = .savingAgain
+        case .idle, .failed:
+            saveState = .saving
+            Task { await saveUntilCurrent() }
         }
+    }
+
+    private func saveUntilCurrent() async {
+        while let config {
+            do {
+                try await backend.save(config)
+            } catch {
+                saveState = .failed("保存できませんでした: \(error.localizedDescription)")
+                return
+            }
+            guard case .savingAgain = saveState else { break }
+            saveState = .saving
+        }
+        saveState = .idle
     }
 }
 
 struct VPNAccessSettingsView<Header: View>: View {
-    @State private var model: VPNAccessModel
+    private let model: VPNAccessModel
     private let header: Header
+    private let backButton: BackButton
 
-    init(backend: VPNAccessBackend, @ViewBuilder header: () -> Header) {
-        _model = State(initialValue: VPNAccessModel(backend: backend))
+    /// 編集画面から一覧へ戻るボタンの出し方。拡張の画面はウィンドウのツールバーを持たず、標準の戻るボタンが出ない。
+    enum BackButton {
+        case toolbar
+        case inline
+    }
+
+    init(backend: VPNAccessBackend, backButton: BackButton = .toolbar, @ViewBuilder header: () -> Header) {
+        model = .shared(backend: backend)
+        self.backButton = backButton
         self.header = header()
     }
 
@@ -125,11 +192,11 @@ struct VPNAccessSettingsView<Header: View>: View {
             RuleList(model: model, header: header)
                 .navigationDestination(for: VPNAccessRule.ID.self) { id in
                     if let rule = model.rule(id) {
-                        RuleEditor(rule: rule, model: model)
+                        RuleEditor(rule: rule, model: model, backButton: backButton)
                     }
                 }
         }
-        .task { await model.run() }
+        .task { await model.keepFresh() }
     }
 }
 
@@ -229,15 +296,20 @@ private struct RuleRow: View {
     }
 }
 
-private struct RuleEditor: View {
+private struct RuleEditor<Header: View>: View {
     @Binding var rule: VPNAccessRule
     let model: VPNAccessModel
+    let backButton: VPNAccessSettingsView<Header>.BackButton
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Form {
+            if case .inline = backButton {
+                Button("ルール一覧", systemImage: "chevron.backward") { dismiss() }
+                    .buttonStyle(.borderless)
+            }
             Section {
-                TextField("名前", text: $rule.name, prompt: Text(rule.title))
+                TextField("名前", text: $rule.name, prompt: Text("未設定"))
                 if model.services.isEmpty {
                     LabeledContent("使う VPN") {
                         Text("見つかりません")
@@ -325,7 +397,7 @@ private struct StringListSection<Footer: View>: View {
 }
 
 extension VPNAccessSettingsView where Header == EmptyView {
-    init(backend: VPNAccessBackend) {
-        self.init(backend: backend) { EmptyView() }
+    init(backend: VPNAccessBackend, backButton: BackButton = .toolbar) {
+        self.init(backend: backend, backButton: backButton) { EmptyView() }
     }
 }

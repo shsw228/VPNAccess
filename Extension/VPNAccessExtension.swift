@@ -11,7 +11,7 @@ struct VPNAccessExtension: PerchTool {
     }
 
     var settings: some View {
-        VPNAccessSettingsView(backend: AgentBackend())
+        VPNAccessSettingsView(backend: AgentBackend(), backButton: .inline)
     }
 
     var provider: VPNAccessProvider {
