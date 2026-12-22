@@ -63,6 +63,7 @@ final class VPNAccessModel {
 
 struct VPNAccessSettingsView<Header: View>: View {
     @State private var model: VPNAccessModel
+    @State private var editing: VPNAccessRule.ID?
     private let header: Header
 
     init(backend: VPNAccessBackend, @ViewBuilder header: () -> Header) {
@@ -71,6 +72,14 @@ struct VPNAccessSettingsView<Header: View>: View {
     }
 
     var body: some View {
+        if let id = editing, let rule = model.config.rules.first(where: { $0.id == id }) {
+            RuleEditor(rule: rule, model: model) { editing = nil }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
         Form {
             header
 
@@ -107,14 +116,28 @@ struct VPNAccessSettingsView<Header: View>: View {
                 }
             }
 
-            ForEach(model.config.rules) { rule in
-                RuleSection(rule: rule, model: model)
-            }
-
             Section {
-                Button("ルールを追加") {
-                    Task { await model.update { $0.rules.append(VPNAccessRule(name: "新しいルール")) } }
+                if model.config.rules.isEmpty {
+                    Text("ルールがありません").foregroundStyle(.secondary)
                 }
+                ForEach(model.config.rules) { rule in
+                    Button {
+                        editing = rule.id
+                    } label: {
+                        RuleRow(rule: rule, model: model)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("ルールを追加") {
+                    let rule = VPNAccessRule(service: model.snapshot?.services.first ?? "")
+                    Task {
+                        await model.update { $0.rules.append(rule) }
+                        editing = rule.id
+                    }
+                }
+            } header: {
+                Text("ルール")
+            } footer: {
                 Text("対象の URL（`github.com/owner` など）に当てはまる操作で、そのルールの VPN を使います。上のルールから順に調べ、URL が空のルールはすべてに当てはまります。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -133,69 +156,116 @@ struct VPNAccessSettingsView<Header: View>: View {
     }
 }
 
-private struct RuleSection: View {
+/// 一覧の 1 行。条件をまとめて出し、押すと編集画面を開く。
+private struct RuleRow: View {
     let rule: VPNAccessRule
     let model: VPNAccessModel
 
     var body: some View {
-        Section {
-            CommitField(title: "名前", value: rule.name) { name in
-                Task { await model.updateRule(rule.id) { $0.name = name } }
-            }
-
-            let services = model.snapshot?.services ?? []
-            if services.isEmpty {
-                Text("VPN サービスが見つかりません。システム設定の「VPN」で追加してください。")
-                    .foregroundStyle(.secondary)
-            } else {
-                Picker("使う VPN", selection: Binding(
-                    get: { rule.service },
-                    set: { name in Task { await model.updateRule(rule.id) { $0.service = name } } }
-                )) {
-                    if rule.service.isEmpty {
-                        Text("選んでください").tag("")
-                    }
-                    ForEach(services, id: \.self) { Text($0).tag($0) }
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(rule.title.isEmpty ? "名前なし" : rule.title)
+                Group {
+                    Text("対象: \(rule.urls.isEmpty ? "すべての URL" : rule.urls.joined(separator: "、"))")
+                    Text("VPN: \(rule.service.isEmpty ? "未設定" : rule.service)・不要な SSID: \(rule.directSSIDs.isEmpty ? "なし" : rule.directSSIDs.joined(separator: "、"))")
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            if !rule.service.isEmpty, let status = model.snapshot?.status(of: rule.service) {
-                LabeledContent("状態") {
-                    HStack {
-                        Text(status.label)
-                        Button(status == .connected ? "切断" : "接続") {
-                            Task { await model.toggleConnection(rule.service) }
-                        }
-                        .disabled(status == .connecting || status == .disconnecting || status == .unknown)
-                    }
-                }
-            }
-            LabeledContent("今の Wi-Fi で") {
+            Spacer()
+            if !rule.service.isEmpty {
                 let needs = rule.needsVPN(onSSID: model.ssid)
                 Text(needs ? "VPN が必要" : "VPN 不要")
+                    .font(.caption)
                     .foregroundStyle(needs ? .orange : .green)
             }
+            Image(systemName: "chevron.right")
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(.rect)
+    }
+}
 
-            EditableList(title: "対象の URL", items: rule.urls, empty: "すべての URL", placeholder: "github.com/owner") { urls in
-                Task { await model.updateRule(rule.id) { $0.urls = urls } }
+private struct RuleEditor: View {
+    let rule: VPNAccessRule
+    let model: VPNAccessModel
+    let close: () -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                Button("ルールの一覧に戻る", systemImage: "chevron.left", action: close)
+                    .buttonStyle(.borderless)
             }
-            EditableList(title: "VPN 不要の SSID", items: rule.directSSIDs, empty: "登録なし", placeholder: "SSID") { ssids in
-                Task { await model.updateRule(rule.id) { $0.directSSIDs = ssids } }
+
+            Section {
+                CommitField(title: "名前", value: rule.name) { name in
+                    Task { await model.updateRule(rule.id) { $0.name = name } }
+                }
+
+                let services = model.snapshot?.services ?? []
+                if services.isEmpty {
+                    Text("VPN サービスが見つかりません。システム設定の「VPN」で追加してください。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("使う VPN", selection: Binding(
+                        get: { rule.service },
+                        set: { name in Task { await model.updateRule(rule.id) { $0.service = name } } }
+                    )) {
+                        if rule.service.isEmpty {
+                            Text("選んでください").tag("")
+                        }
+                        ForEach(services, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if !rule.service.isEmpty, let status = model.snapshot?.status(of: rule.service) {
+                    LabeledContent("状態") {
+                        HStack {
+                            Text(status.label)
+                            Button(status == .connected ? "切断" : "接続") {
+                                Task { await model.toggleConnection(rule.service) }
+                            }
+                            .disabled(status == .connecting || status == .disconnecting || status == .unknown)
+                        }
+                    }
+                }
+                LabeledContent("今の Wi-Fi で") {
+                    let needs = rule.needsVPN(onSSID: model.ssid)
+                    Text(needs ? "VPN が必要" : "VPN 不要")
+                        .foregroundStyle(needs ? .orange : .green)
+                }
             }
-            HStack {
+
+            Section {
+                EditableList(title: "対象の URL", items: rule.urls, empty: "すべての URL", placeholder: "github.com/owner") { urls in
+                    Task { await model.updateRule(rule.id) { $0.urls = urls } }
+                }
+            }
+
+            Section {
+                EditableList(title: "VPN 不要の SSID", items: rule.directSSIDs, empty: "登録なし", placeholder: "SSID") { ssids in
+                    Task { await model.updateRule(rule.id) { $0.directSSIDs = ssids } }
+                }
                 Button("今の SSID を VPN 不要に登録") {
                     if let ssid = model.ssid {
                         Task { await model.updateRule(rule.id) { $0.directSSIDs.append(ssid) } }
                     }
                 }
                 .disabled(model.ssid == nil || !rule.needsVPN(onSSID: model.ssid))
-                Spacer()
+            }
+
+            Section {
                 Button("ルールを削除", role: .destructive) {
+                    close()
                     Task { await model.update { $0.rules.removeAll { $0.id == rule.id } } }
                 }
             }
-        } header: {
-            Text(rule.title.isEmpty ? "ルール" : rule.title)
+
+            if let message = model.errorMessage {
+                Text(message).foregroundStyle(.red)
+            }
         }
+        .formStyle(.grouped)
     }
 }
 
