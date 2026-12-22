@@ -1,5 +1,12 @@
 import CoreLocation
 
+/// 位置情報の許可。答えを受け取るまでは分からない。
+enum LocationState: String, Codable {
+    case unknown
+    case authorized
+    case denied
+}
+
 /// 作ったばかりの CLLocationManager は許可の状態をまだ受け取っておらず、未許可と答えることがある。
 /// 1 つを使い回し、デリゲートで受け取った状態を使う。
 @MainActor
@@ -9,7 +16,13 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var status: CLAuthorizationStatus?
 
-    var isAuthorized: Bool { status == .authorizedAlways }
+    var state: LocationState {
+        switch status {
+        case nil: .unknown
+        case .authorizedAlways?: .authorized
+        default: .denied
+        }
+    }
 
     private override init() {
         super.init()

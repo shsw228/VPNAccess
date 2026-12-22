@@ -70,9 +70,8 @@ struct VPNAccessRule: Codable, Equatable, Identifiable {
         return urls.map(RepositoryURL.normalize).contains { !$0.isEmpty && (target == $0 || target.hasPrefix($0 + "/")) }
     }
 
-    func needsVPN(onSSID ssid: String?) -> Bool {
-        guard let ssid else { return true }
-        return !directSSIDs.contains(ssid)
+    func needsVPN(onSSID ssid: String) -> Bool {
+        !directSSIDs.contains(ssid)
     }
 }
 

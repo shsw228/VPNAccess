@@ -3,13 +3,46 @@ import PerchKit
 
 struct VPNAccessSnapshot: Codable {
     var config: VPNAccessConfig
-    var ssid: String?
-    var locationAuthorized: Bool
+    var wifi: WiFiState
+    var location: LocationState
     var services: [String]
     var statuses: [String: VPNStatus]
 
     func status(of service: String) -> VPNStatus {
         statuses[service] ?? .unknown
+    }
+
+    func judgement(for rule: VPNAccessRule) -> VPNJudgement {
+        let needsVPN: Bool
+        switch wifi {
+        case .unknown: return .unknown
+        case .disconnected: needsVPN = true
+        case .connected(let ssid): needsVPN = rule.needsVPN(onSSID: ssid)
+        }
+        guard needsVPN else { return .notNeeded }
+        return status(of: rule.service) == .connected ? .connected : .needed
+    }
+}
+
+/// ルールの判定。分からないときは「必要」とも「不要」とも言わない。
+enum VPNJudgement {
+    /// SSID と VPN の状態をまだ読んでいない。
+    case checking
+    /// SSID を読めない（位置情報が未許可、読み取り前など）。
+    case unknown
+    case notNeeded
+    case needed
+    /// VPN が必要で、つながっている。
+    case connected
+
+    var label: String {
+        switch self {
+        case .checking: "確認中"
+        case .unknown: "判定できません"
+        case .notNeeded: "VPN 不要"
+        case .needed: "VPN が必要"
+        case .connected: "VPN 接続中"
+        }
     }
 }
 
@@ -32,8 +65,8 @@ struct LocalBackend: VPNAccessBackend {
         let services = VPNServices.all()
         return VPNAccessSnapshot(
             config: VPNAccessConfigStore.load(),
-            ssid: WiFi.currentSSID(),
-            locationAuthorized: await LocationAccess.shared.isAuthorized,
+            wifi: WiFi.current(),
+            location: await LocationAccess.shared.state,
             services: services.map(\.name),
             statuses: Dictionary(services.map { ($0.name, VPNServices.status(of: $0)) }, uniquingKeysWith: { first, _ in first })
         )

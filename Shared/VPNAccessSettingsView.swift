@@ -58,16 +58,12 @@ final class VPNAccessModel {
         if case .loaded(let config) = configState { config } else { nil }
     }
 
-    private var snapshot: VPNAccessSnapshot? {
-        if case .known(let snapshot) = environment { snapshot } else { nil }
+    func status(of service: String) -> VPNStatus {
+        if case .known(let snapshot) = environment { snapshot.status(of: service) } else { .unknown }
     }
 
-    var ssid: String? { snapshot?.ssid }
-    var locationAuthorized: Bool { snapshot?.locationAuthorized ?? true }
-    var services: [String] { snapshot?.services ?? [] }
-
-    func status(of service: String) -> VPNStatus {
-        snapshot?.status(of: service) ?? .unknown
+    func judgement(for rule: VPNAccessRule) -> VPNJudgement {
+        if case .known(let snapshot) = environment { snapshot.judgement(for: rule) } else { .checking }
     }
 
     var agentUnavailable: Bool {
@@ -224,23 +220,28 @@ private struct RuleList<Header: View>: View {
 
             Section {
                 LabeledContent("SSID") {
-                    Text(model.ssid ?? "読めない／Wi-Fi 未接続")
+                    SSIDText(environment: model.environment)
                 }
-                if !model.locationAuthorized {
+                if case .known(let snapshot) = model.environment, snapshot.location == .denied {
                     Button("VPN Access を開いて許可する", action: openApp)
                     Button("位置情報サービスの設定を開く") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")!)
                     }
                 }
             } footer: {
-                if !model.locationAuthorized {
+                if case .known(let snapshot) = model.environment, snapshot.location == .denied {
                     Text("位置情報サービスが許可されていないため、SSID を読めません。")
                 }
             }
 
             Section {
-                if let rules = model.config?.rules {
-                    ForEach(rules) { rule in
+                switch model.configState {
+                case .loading:
+                    ProgressView()
+                case .agentUnavailable, .failed:
+                    Text("ルールを読めません").foregroundStyle(.secondary)
+                case .loaded(let config):
+                    ForEach(config.rules) { rule in
                         NavigationLink(value: rule.id) {
                             RuleRow(rule: rule, model: model)
                         }
@@ -251,13 +252,11 @@ private struct RuleList<Header: View>: View {
                     .onMove { source, destination in
                         model.update { $0.rules.move(fromOffsets: source, toOffset: destination) }
                     }
-                } else {
-                    ProgressView()
+                    Button("ルールを追加") {
+                        let service = if case .known(let snapshot) = model.environment { snapshot.services.first ?? "" } else { "" }
+                        model.update { $0.rules.append(VPNAccessRule(service: service)) }
+                    }
                 }
-                Button("ルールを追加") {
-                    model.update { $0.rules.append(VPNAccessRule(service: model.services.first ?? "")) }
-                }
-                .disabled(model.config == nil)
             } header: {
                 Text("ルール")
             } footer: {
@@ -281,9 +280,7 @@ private struct RuleRow: View {
     var body: some View {
         LabeledContent {
             if !rule.service.isEmpty {
-                let needs = rule.needsVPN(onSSID: model.ssid)
-                Text(needs ? "VPN が必要" : "VPN 不要")
-                    .foregroundStyle(needs ? .orange : .green)
+                JudgementText(judgement: model.judgement(for: rule))
             }
         } label: {
             Text(rule.title)
@@ -310,16 +307,21 @@ private struct RuleEditor<Header: View>: View {
             }
             Section {
                 TextField("名前", text: $rule.name, prompt: Text("未設定"))
-                if model.services.isEmpty {
-                    LabeledContent("使う VPN") {
-                        Text("見つかりません")
-                    }
-                } else {
+                switch model.environment {
+                case .known(let snapshot) where !snapshot.services.isEmpty:
                     Picker("使う VPN", selection: $rule.service) {
                         if rule.service.isEmpty {
                             Text("選んでください").tag("")
                         }
-                        ForEach(model.services, id: \.self) { Text($0).tag($0) }
+                        ForEach(snapshot.services, id: \.self) { Text($0).tag($0) }
+                    }
+                case .known:
+                    LabeledContent("使う VPN") {
+                        Text("見つかりません")
+                    }
+                case .unknown, .agentUnavailable, .failed:
+                    LabeledContent("使う VPN") {
+                        Text(rule.service.isEmpty ? "未設定" : rule.service)
                     }
                 }
                 if !rule.service.isEmpty {
@@ -333,12 +335,10 @@ private struct RuleEditor<Header: View>: View {
                     .disabled(status == .connecting || status == .disconnecting || status == .unknown)
                 }
                 LabeledContent("今の判定") {
-                    let needs = rule.needsVPN(onSSID: model.ssid)
-                    Text(needs ? "VPN が必要" : "VPN 不要")
-                        .foregroundStyle(needs ? .orange : .green)
+                    JudgementText(judgement: model.judgement(for: rule))
                 }
             } footer: {
-                if model.services.isEmpty {
+                if case .known(let snapshot) = model.environment, snapshot.services.isEmpty {
                     Text("VPN サービスはシステム設定の「VPN」で追加してください。")
                 }
             }
@@ -348,7 +348,7 @@ private struct RuleEditor<Header: View>: View {
             }
 
             StringListSection(title: "VPN 不要の SSID", items: $rule.directSSIDs, prompt: "SSID を入力して Return") {
-                if let ssid = model.ssid, !rule.directSSIDs.contains(ssid) {
+                if case .known(let snapshot) = model.environment, case .connected(let ssid) = snapshot.wifi, !rule.directSSIDs.contains(ssid) {
                     Button("今の SSID（\(ssid)）を足す") { rule.directSSIDs.append(ssid) }
                 }
             }
@@ -363,6 +363,45 @@ private struct RuleEditor<Header: View>: View {
         }
         .formStyle(.grouped)
         .navigationTitle(rule.title)
+    }
+}
+
+private struct SSIDText: View {
+    let environment: VPNAccessModel.EnvironmentState
+
+    var body: some View {
+        switch environment {
+        case .unknown:
+            ProgressView().controlSize(.small)
+        case .agentUnavailable, .failed:
+            Text("読めない").foregroundStyle(.secondary)
+        case .known(let snapshot):
+            switch snapshot.wifi {
+            case .unknown:
+                Text(snapshot.location == .denied ? "読めない（位置情報が未許可）" : "読めない").foregroundStyle(.secondary)
+            case .disconnected:
+                Text("Wi-Fi 未接続")
+            case .connected(let ssid):
+                Text(ssid)
+            }
+        }
+    }
+}
+
+private struct JudgementText: View {
+    let judgement: VPNJudgement
+
+    var body: some View {
+        switch judgement {
+        case .checking:
+            ProgressView().controlSize(.small)
+        case .unknown:
+            Text(judgement.label).foregroundStyle(.secondary)
+        case .notNeeded, .connected:
+            Text(judgement.label).foregroundStyle(.green)
+        case .needed:
+            Text(judgement.label).foregroundStyle(.orange)
+        }
     }
 }
 

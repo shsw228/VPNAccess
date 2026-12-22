@@ -2,10 +2,24 @@ import CoreWLAN
 import Foundation
 import SystemConfiguration
 
+/// Wi-Fi の状態。SSID が読めないことは「つながっていない」とは限らない（位置情報が未許可、起動直後など）。
+enum WiFiState: Codable, Hashable {
+    case unknown
+    case disconnected
+    case connected(ssid: String)
+
+    var ssid: String? {
+        if case .connected(let ssid) = self { ssid } else { nil }
+    }
+}
+
 enum WiFi {
-    /// 位置情報サービスを許可したアプリ（とその常駐プロセス）でないと nil になる。
-    static func currentSSID() -> String? {
-        CWWiFiClient.shared().interface()?.ssid()
+    /// SSID は位置情報サービスを許可したアプリ（とその常駐プロセス）でないと読めない。
+    static func current() -> WiFiState {
+        guard let interface = CWWiFiClient.shared().interface() else { return .disconnected }
+        if let ssid = interface.ssid() { return .connected(ssid: ssid) }
+        // チャンネルがあればどこかにつながっている。SSID を読めないだけなので、分からないとする。
+        return interface.wlanChannel() == nil ? .disconnected : .unknown
     }
 }
 

@@ -28,8 +28,8 @@ struct VPNAccessProvider: PerchToolProvider {
             )
         }
         let values = [
-            "ssid": snapshot.ssid ?? "",
-            "location": snapshot.locationAuthorized ? "authorized" : "denied",
+            "ssid": snapshot.wifi.ssid ?? "",
+            "location": snapshot.location.rawValue,
         ]
         let rules = snapshot.config.rules.filter { !$0.service.isEmpty }
         guard !rules.isEmpty else {
@@ -41,18 +41,20 @@ struct VPNAccessProvider: PerchToolProvider {
             services.append(rule.service)
         }
         let connected = services.filter { snapshot.status(of: $0) == .connected }
-        let needing = rules.filter { $0.needsVPN(onSSID: snapshot.ssid) && !connected.contains($0.service) }
+        let needing = rules.filter { snapshot.judgement(for: $0) == .needed }
         let text = if !connected.isEmpty {
             "\(connected.joined(separator: "・")) 接続中"
+        } else if snapshot.wifi == .unknown {
+            snapshot.location == .denied ? "判定できません（位置情報が未許可）" : "判定できません（SSID を読めない）"
         } else if needing.isEmpty {
-            "VPN 不要（\(snapshot.ssid ?? "")）"
+            "VPN 不要（\(snapshot.wifi.ssid ?? "")）"
         } else {
             "VPN が必要: \(needing.map(\.title).joined(separator: "・"))"
         }
         return PerchToolSummary(
-            symbol: !connected.isEmpty ? "lock.shield.fill" : needing.isEmpty ? "checkmark.shield" : "exclamationmark.shield",
+            symbol: !connected.isEmpty ? "lock.shield.fill" : snapshot.wifi == .unknown ? "questionmark.diamond" : needing.isEmpty ? "checkmark.shield" : "exclamationmark.shield",
             text: text,
-            detail: snapshot.ssid.map { "SSID: \($0)" } ?? "SSID: 読めない／Wi-Fi 未接続",
+            detail: "SSID: \(Self.ssidText(snapshot))",
             actions: services.map { service in
                 snapshot.status(of: service) == .connected
                     ? PerchToolAction(id: "disconnect:\(service)", title: "\(service) を切断")
@@ -70,28 +72,24 @@ struct VPNAccessProvider: PerchToolProvider {
             PerchToolStatusItem(
                 id: "ssid",
                 label: "SSID",
-                value: snapshot.ssid ?? (snapshot.locationAuthorized ? "Wi-Fi 未接続" : "読めない（位置情報が未許可）"),
+                value: Self.ssidText(snapshot),
                 symbol: "wifi",
-                tone: snapshot.ssid == nil && !snapshot.locationAuthorized ? .warning : .neutral
+                tone: snapshot.wifi == .unknown ? .warning : .neutral
             ),
         ]
         let rules = snapshot.config.rules.filter { !$0.service.isEmpty }
         if !rules.isEmpty {
-            func judgement(_ rule: VPNAccessRule) -> (text: String, needsVPN: Bool) {
-                guard rule.needsVPN(onSSID: snapshot.ssid) else { return ("VPN 不要", false) }
-                return snapshot.status(of: rule.service) == .connected ? ("VPN 接続中", false) : ("VPN が必要", true)
-            }
-            let results = rules.map(judgement)
-            let needsVPN = results.contains { $0.needsVPN }
+            let results = rules.map(snapshot.judgement)
+            let needsVPN = results.contains(.needed)
             let value = rules.count == 1
-                ? results[0].text
-                : zip(rules, results).map { "\($0.title): \($1.text)" }.joined(separator: "・")
+                ? results[0].label
+                : zip(rules, results).map { "\($0.title): \($1.label)" }.joined(separator: "・")
             items.append(PerchToolStatusItem(
                 id: "judgement",
                 label: "判定",
                 value: value,
-                symbol: needsVPN ? "exclamationmark.shield" : "checkmark.shield",
-                tone: needsVPN ? .warning : .good
+                symbol: needsVPN ? "exclamationmark.shield" : results.contains(.unknown) ? "questionmark.diamond" : "checkmark.shield",
+                tone: needsVPN || results.contains(.unknown) ? .warning : .good
             ))
         }
         var services: [String] = []
@@ -126,17 +124,26 @@ struct VPNAccessProvider: PerchToolProvider {
         }
     }
 
+    private static func ssidText(_ snapshot: VPNAccessSnapshot) -> String {
+        switch snapshot.wifi {
+        case .unknown: snapshot.location == .denied ? "読めない（位置情報が未許可）" : "読めない"
+        case .disconnected: "Wi-Fi 未接続"
+        case .connected(let ssid): ssid
+        }
+    }
+
     /// `--check <URL>` の結果。URL に合うルールで VPN が要るかを返す。
     func check(url: String?) async throws -> VPNAccessCheck {
         let snapshot = try await backend.snapshot()
         guard let rule = snapshot.config.rule(for: url), !rule.service.isEmpty else {
-            return VPNAccessCheck(rule: "", service: "", ssid: snapshot.ssid ?? "", needsVPN: false, status: "")
+            return VPNAccessCheck(rule: "", service: "", ssid: snapshot.wifi.ssid ?? "", needsVPN: false, status: "")
         }
         return VPNAccessCheck(
             rule: rule.title,
             service: rule.service,
-            ssid: snapshot.ssid ?? "",
-            needsVPN: rule.needsVPN(onSSID: snapshot.ssid),
+            ssid: snapshot.wifi.ssid ?? "",
+            // 分からないときは、つなげて損はないので VPN を使う側に倒す（CLI がつなぐかの判断に使う）。
+            needsVPN: snapshot.judgement(for: rule) != .notNeeded,
             status: snapshot.status(of: rule.service).rawValue
         )
     }
