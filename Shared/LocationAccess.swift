@@ -1,0 +1,55 @@
+import CoreLocation
+
+/// 作ったばかりの CLLocationManager は許可の状態をまだ受け取っておらず、未許可と答えることがある。
+/// 1 つを使い回し、デリゲートで受け取った状態を使う。
+@MainActor
+final class LocationAccess: NSObject, CLLocationManagerDelegate {
+    static let shared = LocationAccess()
+
+    private let manager = CLLocationManager()
+    private var status: CLAuthorizationStatus?
+
+    var isAuthorized: Bool { status == .authorizedAlways }
+
+    private override init() {
+        super.init()
+        manager.delegate = self
+    }
+
+    /// 確認を出せるのは画面を持つアプリ本体だけ。常駐プロセスと拡張からは出せない。
+    func requestIfNeeded() {
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+        }
+    }
+
+    func waitUntilKnown() async {
+        await wait(upTo: .seconds(2)) { $0 != nil }
+    }
+
+    /// 確認を出したあと、答えが出るまで待つ。
+    func waitUntilDecided() async {
+        await wait(upTo: .seconds(30)) { $0 != nil && $0 != .notDetermined }
+    }
+
+    private func wait(upTo timeout: Duration, until done: (CLAuthorizationStatus?) -> Bool) async {
+        let deadline = ContinuousClock.now + timeout
+        while !done(status), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor in
+            self.status = status
+            // 許可した直後は位置を一度取らないと SSID が返らないことがある。
+            if status == .authorizedAlways {
+                self.manager.requestLocation()
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {}
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+}

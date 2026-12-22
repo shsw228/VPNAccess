@@ -1,0 +1,74 @@
+name: VPNAccess
+options:
+  bundleIdPrefix: com.shsw228
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: 3S7EA557V7
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: Apple Development
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  Perch:
+    url: https://github.com/shsw228/Perch.git
+    from: 1.0.0
+
+targets:
+  VPNAccess:
+    type: application
+    platform: macOS
+    sources:
+      - App
+      - Shared
+      - path: LaunchAgents/com.shsw228.vpnaccess.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
+    dependencies:
+      - package: Perch
+        product: PerchKit
+      - target: VPNAccessExtension
+        embed: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: VPN Access
+        LSApplicationCategoryType: public.app-category.utilities
+        LSUIElement: true
+        NSLocationUsageDescription: VPN が要るかを Wi-Fi の SSID で判断するため
+        NSLocationWhenInUseUsageDescription: VPN が要るかを Wi-Fi の SSID で判断するため
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shsw228.vpnaccess
+        PRODUCT_NAME: VPN Access
+    scheme: {}
+
+  VPNAccessExtension:
+    type: extensionkit-extension
+    platform: macOS
+    sources: [Extension, Shared]
+    dependencies:
+      - package: Perch
+        product: PerchKit
+    info:
+      path: Extension/Info.plist
+      properties:
+        CFBundleDisplayName: VPN Access
+    entitlements:
+      path: Extension/VPNAccessExtension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.temporary-exception.mach-lookup.global-name:
+          - com.shsw228.vpnaccess.agent
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shsw228.vpnaccess.perch
+        PRODUCT_NAME: VPNAccessExtension
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES

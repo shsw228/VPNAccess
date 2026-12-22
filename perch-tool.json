@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "name": "VPN Access",
+  "project": "VPNAccess.xcodeproj",
+  "scheme": "VPNAccess",
+  "product": "VPN Access.app",
+  "launchAgents": ["com.shsw228.vpnaccess.agent"]
+}

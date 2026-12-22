@@ -1,0 +1,45 @@
+import Foundation
+import PerchKit
+
+enum VPNAccessAgent {
+    @MainActor
+    static func run() -> Never {
+        PerchAgent.run(
+            machServiceName: VPNAccessAgentInfo.machServiceName,
+            interface: VPNAccessAgentXPC.self,
+            exportedObject: AgentService(),
+            onStart: { _ = LocationAccess.shared }
+        )
+    }
+}
+
+private final class AgentService: NSObject, VPNAccessAgentXPC {
+    private let backend = LocalBackend()
+
+    func snapshot(reply: @escaping (Data?, String?) -> Void) {
+        Task {
+            do {
+                reply(try JSONEncoder().encode(try await backend.snapshot()), nil)
+            } catch {
+                reply(nil, error.localizedDescription)
+            }
+        }
+    }
+
+    func save(_ config: Data, reply: @escaping (String?) -> Void) {
+        Task {
+            do {
+                try await backend.save(try JSONDecoder().decode(VPNAccessConfig.self, from: config))
+                reply(nil)
+            } catch {
+                reply(error.localizedDescription)
+            }
+        }
+    }
+
+    func setConnected(_ connected: Bool, service: String, reply: @escaping (Bool) -> Void) {
+        Task {
+            reply((try? await backend.setConnected(connected, service: service)) ?? false)
+        }
+    }
+}
