@@ -28,4 +28,4 @@
 
 ## 常駐プロセス
 
-サンドボックスの拡張は SSID を読めないので、Perch の画面とメニューは常駐プロセス（`SMAppService.agent` で登録する LaunchAgent、Mach サービス `com.shsw228.vpnaccess.agent`）に XPC で問い合わせる。アプリの画面で有効にする。
+サンドボックスの拡張は SSID を読めないので、Perch の画面とメニューは常駐プロセス（`SMAppService.agent` で登録する LaunchAgent、Mach サービス `com.shsw228.vpnaccess.agent`）に XPC で問い合わせる。既定で有効で、VPN Access を起動したとき（画面でも CLI でも）と、Perch で取り込んだ直後（`--register-agent`）に登録する。アプリの画面で無効にすると、自動では有効に戻さない。

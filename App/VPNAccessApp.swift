@@ -11,6 +11,10 @@ enum Entry {
         if arguments.contains("--agent") {
             VPNAccessAgent.run()
         }
+        PerchAgent.registerIfNeeded(plistName: VPNAccessAgentInfo.plistName)
+        if arguments.contains("--register-agent") {
+            exit(0)
+        }
         if arguments.contains("--summary") || arguments.contains("--perform") || arguments.contains("--check") {
             LocationAccess.shared.requestIfNeeded()
             let provider = VPNAccessProvider(backend: LocalBackend())
@@ -64,15 +68,15 @@ struct AgentSection: View {
             }
             HStack {
                 if status == .enabled {
-                    Button("無効にする") { change { try service.unregister() } }
+                    Button("無効にする") { change { try PerchAgent.setEnabled(false, plistName: VPNAccessAgentInfo.plistName) } }
                 } else {
-                    Button("有効にする") { change { try service.register() } }
+                    Button("有効にする") { change { try PerchAgent.setEnabled(true, plistName: VPNAccessAgentInfo.plistName) } }
                 }
                 if status == .requiresApproval {
                     Button("ログイン項目を開く") { SMAppService.openSystemSettingsLoginItems() }
                 }
             }
-            Text("Perch の画面とメニューは、常駐プロセスを通して SSID と VPN を扱います。常駐プロセスは問い合わせがあったときだけ起動します。")
+            Text("Perch の画面とメニューは、常駐プロセスを通して SSID と VPN を扱います。常駐プロセスは問い合わせがあったときだけ起動します。既定で有効で、無効にすると自動では有効に戻しません。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             if let errorMessage {

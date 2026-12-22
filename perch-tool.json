@@ -4,5 +4,10 @@
   "project": "VPNAccess.xcodeproj",
   "scheme": "VPNAccess",
   "product": "VPN Access.app",
-  "launchAgents": ["com.shsw228.vpnaccess.agent"]
+  "launchAgents": [
+    "com.shsw228.vpnaccess.agent"
+  ],
+  "postInstallArguments": [
+    "--register-agent"
+  ]
 }
