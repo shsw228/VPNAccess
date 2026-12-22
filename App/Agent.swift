@@ -8,13 +8,31 @@ enum VPNAccessAgent {
             machServiceName: VPNAccessAgentInfo.machServiceName,
             interface: VPNAccessAgentXPC.self,
             exportedObject: AgentService(),
-            onStart: { _ = LocationAccess.shared }
+            onStart: {
+                _ = LocationAccess.shared
+                ChangeWatcher.shared.start()
+            }
         )
     }
 }
 
 private final class AgentService: NSObject, VPNAccessAgentXPC {
-    private let backend = LocalBackend()
+    private let backend = LocalBackend(knownStatuses: { await ChangeWatcher.shared.statuses })
+
+    func subscribe(reply: @escaping (Bool) -> Void) {
+        guard let connection = NSXPCConnection.current() else { return reply(false) }
+        // 呼んできた接続に、知らせる先（相手が公開している VPNAccessObserverXPC）を結び付ける。
+        connection.remoteObjectInterface = NSXPCInterface(with: VPNAccessObserverXPC.self)
+        guard let observer = connection.remoteObjectProxyWithErrorHandler({ _ in }) as? VPNAccessObserverXPC else { return reply(false) }
+        let id = ObjectIdentifier(connection)
+        connection.invalidationHandler = {
+            Task { @MainActor in ChangeWatcher.shared.removeObserver(id) }
+        }
+        Task { @MainActor in
+            ChangeWatcher.shared.addObserver(observer, id: id)
+            reply(true)
+        }
+    }
 
     func config(reply: @escaping (Data?, String?) -> Void) {
         Task {

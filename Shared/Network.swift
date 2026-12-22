@@ -26,6 +26,16 @@ enum WiFi {
 enum VPNStatus: String, Codable {
     case connected, connecting, disconnecting, disconnected, unknown
 
+    init(_ status: SCNetworkConnectionStatus) {
+        switch status {
+        case .connected: self = .connected
+        case .connecting: self = .connecting
+        case .disconnecting: self = .disconnecting
+        case .disconnected: self = .disconnected
+        default: self = .unknown
+        }
+    }
+
     var label: String {
         switch self {
         case .connected: "接続中"
@@ -66,32 +76,35 @@ enum VPNServices {
         .sorted { $0.name < $1.name }
     }
 
-    static func status(of name: String) -> VPNStatus {
-        guard let service = all().first(where: { $0.name == name }) else { return .unknown }
-        return status(of: service)
+    static func setConnected(_ connected: Bool, service name: String) async -> Bool {
+        guard let service = all().first(where: { $0.name == name }) else { return false }
+        return await VPNConnections.shared.setConnected(connected, service: service)
+    }
+}
+
+/// SCNetworkConnection は、作った直後の状態の問い合わせに 2 秒ほどかかる。プロセスの中で作り置きして使い回す。
+actor VPNConnections {
+    static let shared = VPNConnections()
+
+    private var connections: [String: SCNetworkConnection] = [:]
+
+    func status(of service: VPNService) -> VPNStatus {
+        guard let connection = connection(for: service) else { return .unknown }
+        return VPNStatus(SCNetworkConnectionGetStatus(connection))
     }
 
-    static func status(of service: VPNService) -> VPNStatus {
-        guard let connection = SCNetworkConnectionCreateWithServiceID(nil, service.id as CFString, nil, nil) else { return .unknown }
-        switch SCNetworkConnectionGetStatus(connection) {
-        case .connected: return .connected
-        case .connecting: return .connecting
-        case .disconnecting: return .disconnecting
-        case .disconnected: return .disconnected
-        default: return .unknown
-        }
-    }
-
-    static func setConnected(_ connected: Bool, service name: String) -> Bool {
-        guard let connection = connection(for: name) else { return false }
+    func setConnected(_ connected: Bool, service: VPNService) -> Bool {
+        guard let connection = connection(for: service) else { return false }
         return connected
             // linger が false だと、つないだプロセス（CLI など）が終わると切れる。
             ? SCNetworkConnectionStart(connection, nil, true)
             : SCNetworkConnectionStop(connection, true)
     }
 
-    private static func connection(for name: String) -> SCNetworkConnection? {
-        guard let service = all().first(where: { $0.name == name }) else { return nil }
-        return SCNetworkConnectionCreateWithServiceID(nil, service.id as CFString, nil, nil)
+    private func connection(for service: VPNService) -> SCNetworkConnection? {
+        if let connection = connections[service.id] { return connection }
+        let connection = SCNetworkConnectionCreateWithServiceID(nil, service.id as CFString, nil, nil)
+        connections[service.id] = connection
+        return connection
     }
 }

@@ -80,7 +80,7 @@ final class VPNAccessModel {
         return nil
     }
 
-    /// 画面が出ている間だけ呼び続ける（`.task` から）。設定はまだなら先に読み、外の状態は 2 秒ごとに読み直す。
+    /// 画面が出ている間だけ呼び続ける（`.task` から）。設定はまだなら先に読み、そのあとは常駐プロセスの知らせを受けて読み直す。
     func keepFresh() async {
         if case .loading = configState {
             do {
@@ -91,9 +91,14 @@ final class VPNAccessModel {
                 configState = .failed(error.localizedDescription)
             }
         }
-        while !Task.isCancelled {
-            await refresh()
-            try? await Task.sleep(for: .seconds(2))
+        await refresh()
+        // SSID や VPN の状態が変わったら、常駐プロセスが知らせてくる。
+        for await change in VPNAccessChanges.keepStreaming() {
+            switch change {
+            case .changed: await refresh()
+            // つなぎ直したあとの状態を読み直す（切れている間の変化は知らされない）。
+            case .disconnected: await refresh()
+            }
         }
     }
 

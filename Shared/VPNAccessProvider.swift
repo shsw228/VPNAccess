@@ -42,14 +42,15 @@ struct VPNAccessProvider: PerchToolProvider {
         }
         let connected = services.filter { snapshot.status(of: $0) == .connected }
         let needing = rules.filter { snapshot.judgement(for: $0) == .needed }
+        // どの状態も短い 1 語にそろえる。SSID やルールの内訳は詳細とダッシュボードの行に出す。
         let text = if !connected.isEmpty {
             "\(connected.joined(separator: "・")) 接続中"
         } else if snapshot.wifi == .unknown {
-            snapshot.location == .denied ? "判定できません（位置情報が未許可）" : "判定できません（SSID を読めない）"
+            VPNJudgement.unknown.label
         } else if needing.isEmpty {
-            "VPN 不要（\(snapshot.wifi.ssid ?? "")）"
+            VPNJudgement.notNeeded.label
         } else {
-            "VPN が必要: \(needing.map(\.title).joined(separator: "・"))"
+            VPNJudgement.needed.label
         }
         return PerchToolSummary(
             symbol: !connected.isEmpty ? "lock.shield.fill" : snapshot.wifi == .unknown ? "questionmark.diamond" : needing.isEmpty ? "checkmark.shield" : "exclamationmark.shield",
@@ -111,6 +112,18 @@ struct VPNAccessProvider: PerchToolProvider {
             ))
         }
         return items
+    }
+
+    /// 常駐プロセスが知らせてくる変化を、そのまま Perch に伝える。
+    func changes() -> AsyncStream<Void>? {
+        AsyncStream { continuation in
+            let task = Task {
+                for await _ in VPNAccessChanges.keepStreaming() {
+                    continuation.yield(())
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     func perform(_ actionID: String) async throws {

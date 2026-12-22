@@ -56,6 +56,9 @@ protocol VPNAccessBackend: Sendable {
 }
 
 struct LocalBackend: VPNAccessBackend {
+    /// VPN の接続状態の出どころ。常駐プロセスは、知らせで受け取って覚えている状態を渡す（問い合わせるとときどき 2 秒止まる）。
+    var knownStatuses: (@Sendable () async -> [String: VPNStatus])?
+
     func config() async throws -> VPNAccessConfig {
         VPNAccessConfigStore.load()
     }
@@ -63,12 +66,16 @@ struct LocalBackend: VPNAccessBackend {
     func snapshot() async throws -> VPNAccessSnapshot {
         await LocationAccess.shared.waitUntilKnown()
         let services = VPNServices.all()
+        var statuses = await knownStatuses?() ?? [:]
+        for service in services where statuses[service.name] == nil {
+            statuses[service.name] = await VPNConnections.shared.status(of: service)
+        }
         return VPNAccessSnapshot(
             config: VPNAccessConfigStore.load(),
             wifi: WiFi.current(),
             location: await LocationAccess.shared.state,
             services: services.map(\.name),
-            statuses: Dictionary(services.map { ($0.name, VPNServices.status(of: $0)) }, uniquingKeysWith: { first, _ in first })
+            statuses: statuses
         )
     }
 
@@ -77,7 +84,7 @@ struct LocalBackend: VPNAccessBackend {
     }
 
     func setConnected(_ connected: Bool, service: String) async throws -> Bool {
-        VPNServices.setConnected(connected, service: service)
+        await VPNServices.setConnected(connected, service: service)
     }
 }
 
@@ -89,10 +96,74 @@ enum VPNAccessAgentInfo {
 }
 
 @objc protocol VPNAccessAgentXPC {
+    /// この接続に、SSID・VPN の接続状態・位置情報の許可・設定の変化を知らせてもらう。呼ぶ側は `VPNAccessObserverXPC` を公開しておく。
+    func subscribe(reply: @escaping (Bool) -> Void)
     func config(reply: @escaping (Data?, String?) -> Void)
     func snapshot(reply: @escaping (Data?, String?) -> Void)
     func save(_ config: Data, reply: @escaping (String?) -> Void)
     func setConnected(_ connected: Bool, service: String, reply: @escaping (Bool) -> Void)
+}
+
+/// 常駐プロセスから、何かが変わるたびに呼ばれる。中身は snapshot を読み直して得る。
+@objc protocol VPNAccessObserverXPC {
+    func didChange()
+}
+
+enum VPNAccessChange: Sendable {
+    case changed
+    /// つながりが切れた（常駐プロセスが無効、落ちた、など）。
+    case disconnected
+}
+
+enum VPNAccessChanges {
+    /// 常駐プロセスに変化を知らせてもらう。つながりが切れたら `.disconnected` を流して終わる。
+    static func stream() -> AsyncStream<VPNAccessChange> {
+        AsyncStream { continuation in
+            let connection = NSXPCConnection(machServiceName: VPNAccessAgentInfo.machServiceName, options: [])
+            connection.remoteObjectInterface = NSXPCInterface(with: VPNAccessAgentXPC.self)
+            connection.exportedInterface = NSXPCInterface(with: VPNAccessObserverXPC.self)
+            connection.exportedObject = Observer { continuation.yield(.changed) }
+            let disconnected: @Sendable () -> Void = {
+                continuation.yield(.disconnected)
+                continuation.finish()
+            }
+            connection.interruptionHandler = disconnected
+            connection.invalidationHandler = disconnected
+            continuation.onTermination = { _ in connection.invalidate() }
+            connection.resume()
+            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in disconnected() } as! VPNAccessAgentXPC
+            proxy.subscribe { subscribed in
+                if !subscribed { disconnected() }
+            }
+        }
+    }
+
+    /// つながりが切れても、少し待ってつなぎ直し続ける（常駐プロセスは次に接続したときに launchd が起こす）。
+    static func keepStreaming() -> AsyncStream<VPNAccessChange> {
+        AsyncStream { continuation in
+            let task = Task {
+                while !Task.isCancelled {
+                    for await change in stream() {
+                        continuation.yield(change)
+                    }
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private final class Observer: NSObject, VPNAccessObserverXPC {
+        private let changed: @Sendable () -> Void
+
+        init(_ changed: @escaping @Sendable () -> Void) {
+            self.changed = changed
+        }
+
+        func didChange() {
+            changed()
+        }
+    }
 }
 
 struct AgentUnavailableError: LocalizedError {

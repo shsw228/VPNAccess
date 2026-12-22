@@ -12,6 +12,7 @@ enum LocationState: String, Codable {
 @MainActor
 final class LocationAccess: NSObject, CLLocationManagerDelegate {
     static let shared = LocationAccess()
+    static let didChange = Notification.Name("LocationAccessDidChange")
 
     private let manager = CLLocationManager()
     private var status: CLAuthorizationStatus?
@@ -38,6 +39,10 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
 
     func waitUntilKnown() async {
         await wait(upTo: .seconds(2)) { $0 != nil }
+        // 常駐プロセスでは、デリゲートに答えが届かないことがある。待ち切ったら今の値を使い、次からは待たない。
+        if status == nil {
+            status = manager.authorizationStatus
+        }
     }
 
     /// 確認を出したあと、答えが出るまで待つ。
@@ -56,6 +61,7 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         Task { @MainActor in
             self.status = status
+            NotificationCenter.default.post(name: Self.didChange, object: nil)
             // 許可した直後は位置を一度取らないと SSID が返らないことがある。
             if status == .authorizedAlways {
                 self.manager.requestLocation()
