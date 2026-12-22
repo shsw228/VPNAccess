@@ -14,7 +14,7 @@
 
 ## CLI
 
-位置情報の許可はアプリに付くので、`open -W -n --stdout <FILE> "VPN Access.app" --args …` で起動する。
+位置情報の許可はアプリに付くので、`open -W -n --stdout <FILE> -b com.shsw228.vpnaccess --args …` で起動する。Perch のツールとして入れても、単体で入れても同じ。
 
 | オプション | 出力 |
 |---|---|
