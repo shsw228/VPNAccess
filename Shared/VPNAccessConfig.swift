@@ -58,7 +58,11 @@ struct VPNAccessRule: Codable, Equatable, Identifiable {
         directSSIDs = try container.decodeIfPresent([String].self, forKey: .directSSIDs) ?? []
     }
 
-    var title: String { name.isEmpty ? service : name }
+    /// 名前が空なら対象の URL で呼ぶ（VPN の名前だと、VPN の接続状態の表示と区別がつかない）。
+    var title: String {
+        if !name.isEmpty { return name }
+        return urls.isEmpty ? "すべての URL" : urls.joined(separator: "、")
+    }
 
     func matches(_ url: String) -> Bool {
         guard !urls.isEmpty else { return true }

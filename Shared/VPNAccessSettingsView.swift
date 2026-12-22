@@ -212,8 +212,11 @@ private struct RuleRow: View {
                     .foregroundStyle(needs ? .orange : .green)
             }
         } label: {
-            Text(rule.title.isEmpty ? "名前なし" : rule.title)
-            Text("対象: \(rule.urls.isEmpty ? "すべての URL" : rule.urls.joined(separator: "、"))")
+            Text(rule.title)
+            // 名前が空なら見出しが対象の URL なので、重ねて出さない。
+            if !rule.name.isEmpty {
+                Text("対象: \(rule.urls.isEmpty ? "すべての URL" : rule.urls.joined(separator: "、"))")
+            }
             Text("VPN: \(rule.service.isEmpty ? "未設定" : rule.service)・不要な SSID: \(rule.directSSIDs.isEmpty ? "なし" : rule.directSSIDs.joined(separator: "、"))")
         }
     }
@@ -227,7 +230,7 @@ private struct RuleEditor: View {
     var body: some View {
         Form {
             Section {
-                TextField("名前", text: $rule.name, prompt: Text(rule.service))
+                TextField("名前", text: $rule.name, prompt: Text(rule.title))
                 if model.services.isEmpty {
                     LabeledContent("使う VPN") {
                         Text("見つかりません")
@@ -250,7 +253,7 @@ private struct RuleEditor: View {
                     }
                     .disabled(status == .connecting || status == .disconnecting || status == .unknown)
                 }
-                LabeledContent("今の Wi-Fi で") {
+                LabeledContent("今の判定") {
                     let needs = rule.needsVPN(onSSID: model.ssid)
                     Text(needs ? "VPN が必要" : "VPN 不要")
                         .foregroundStyle(needs ? .orange : .green)
@@ -280,7 +283,7 @@ private struct RuleEditor: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(rule.title.isEmpty ? "ルール" : rule.title)
+        .navigationTitle(rule.title)
     }
 }
 

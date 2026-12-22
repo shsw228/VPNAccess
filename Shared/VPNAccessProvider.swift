@@ -52,7 +52,7 @@ struct VPNAccessProvider: PerchToolProvider {
         return PerchToolSummary(
             symbol: !connected.isEmpty ? "lock.shield.fill" : needing.isEmpty ? "checkmark.shield" : "exclamationmark.shield",
             text: text,
-            detail: snapshot.ssid.map { "Wi-Fi: \($0)" } ?? "Wi-Fi: 読めない／未接続",
+            detail: snapshot.ssid.map { "SSID: \($0)" } ?? "SSID: 読めない／Wi-Fi 未接続",
             actions: services.map { service in
                 snapshot.status(of: service) == .connected
                     ? PerchToolAction(id: "disconnect:\(service)", title: "\(service) を切断")
@@ -68,36 +68,48 @@ struct VPNAccessProvider: PerchToolProvider {
         }
         var items = [
             PerchToolStatusItem(
-                label: "Wi-Fi",
-                value: snapshot.ssid ?? (snapshot.locationAuthorized ? "未接続" : "読めない（位置情報が未許可）"),
+                id: "ssid",
+                label: "SSID",
+                value: snapshot.ssid ?? (snapshot.locationAuthorized ? "Wi-Fi 未接続" : "読めない（位置情報が未許可）"),
                 symbol: "wifi",
                 tone: snapshot.ssid == nil && !snapshot.locationAuthorized ? .warning : .neutral
             ),
         ]
         let rules = snapshot.config.rules.filter { !$0.service.isEmpty }
-        for rule in rules {
-            let connected = snapshot.status(of: rule.service) == .connected
-            let item = if !rule.needsVPN(onSSID: snapshot.ssid) {
-                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "VPN 不要", symbol: "checkmark.shield", tone: .good)
-            } else if connected {
-                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "\(rule.service) で接続中", symbol: "lock.shield.fill", tone: .good)
-            } else {
-                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "VPN が必要", symbol: "exclamationmark.shield", tone: .warning)
+        if !rules.isEmpty {
+            func judgement(_ rule: VPNAccessRule) -> (text: String, needsVPN: Bool) {
+                guard rule.needsVPN(onSSID: snapshot.ssid) else { return ("VPN 不要", false) }
+                return snapshot.status(of: rule.service) == .connected ? ("VPN 接続中", false) : ("VPN が必要", true)
             }
-            items.append(item)
+            let results = rules.map(judgement)
+            let needsVPN = results.contains { $0.needsVPN }
+            let value = rules.count == 1
+                ? results[0].text
+                : zip(rules, results).map { "\($0.title): \($1.text)" }.joined(separator: "・")
+            items.append(PerchToolStatusItem(
+                id: "judgement",
+                label: "判定",
+                value: value,
+                symbol: needsVPN ? "exclamationmark.shield" : "checkmark.shield",
+                tone: needsVPN ? .warning : .good
+            ))
         }
         var services: [String] = []
         for rule in rules where !services.contains(rule.service) {
             services.append(rule.service)
         }
-        for service in services {
-            let status = snapshot.status(of: service)
+        if !services.isEmpty {
+            let statuses = services.map { snapshot.status(of: $0) }
+            let anyConnected = statuses.contains(.connected)
+            let value = services.count == 1
+                ? statuses[0].label
+                : zip(services, statuses).map { "\($0): \($1.label)" }.joined(separator: "・")
             items.append(PerchToolStatusItem(
-                id: "service:\(service)",
-                label: service,
-                value: status.label,
-                symbol: status == .connected ? "network" : "network.slash",
-                tone: status == .connected ? .good : .neutral
+                id: "connection",
+                label: "接続状態",
+                value: value,
+                symbol: anyConnected ? "network" : "network.slash",
+                tone: anyConnected ? .good : .neutral
             ))
         }
         return items
