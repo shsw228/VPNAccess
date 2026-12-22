@@ -15,12 +15,18 @@ struct VPNAccessSnapshot: Codable {
 
 /// サンドボックスの拡張は SSID を読めないので、拡張は常駐プロセス経由（`AgentBackend`）で扱う。
 protocol VPNAccessBackend: Sendable {
+    /// 設定だけを読む。snapshot と違い SSID や位置情報の許可を待たないので、すぐ返る。
+    func config() async throws -> VPNAccessConfig
     func snapshot() async throws -> VPNAccessSnapshot
     func save(_ config: VPNAccessConfig) async throws
     func setConnected(_ connected: Bool, service: String) async throws -> Bool
 }
 
 struct LocalBackend: VPNAccessBackend {
+    func config() async throws -> VPNAccessConfig {
+        VPNAccessConfigStore.load()
+    }
+
     func snapshot() async throws -> VPNAccessSnapshot {
         await LocationAccess.shared.waitUntilKnown()
         let services = VPNServices.all()
@@ -50,6 +56,7 @@ enum VPNAccessAgentInfo {
 }
 
 @objc protocol VPNAccessAgentXPC {
+    func config(reply: @escaping (Data?, String?) -> Void)
     func snapshot(reply: @escaping (Data?, String?) -> Void)
     func save(_ config: Data, reply: @escaping (String?) -> Void)
     func setConnected(_ connected: Bool, service: String, reply: @escaping (Bool) -> Void)
@@ -62,6 +69,15 @@ struct AgentUnavailableError: LocalizedError {
 }
 
 struct AgentBackend: VPNAccessBackend {
+    func config() async throws -> VPNAccessConfig {
+        let data: Data = try await call { proxy, resume in
+            proxy.config { data, error in
+                if let data { resume(.success(data)) } else { resume(.failure(AgentError(message: error))) }
+            }
+        }
+        return try JSONDecoder().decode(VPNAccessConfig.self, from: data)
+    }
+
     func snapshot() async throws -> VPNAccessSnapshot {
         let data: Data = try await call { proxy, resume in
             proxy.snapshot { data, error in

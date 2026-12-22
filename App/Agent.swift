@@ -16,6 +16,16 @@ enum VPNAccessAgent {
 private final class AgentService: NSObject, VPNAccessAgentXPC {
     private let backend = LocalBackend()
 
+    func config(reply: @escaping (Data?, String?) -> Void) {
+        Task {
+            do {
+                reply(try JSONEncoder().encode(try await backend.config()), nil)
+            } catch {
+                reply(nil, error.localizedDescription)
+            }
+        }
+    }
+
     func snapshot(reply: @escaping (Data?, String?) -> Void) {
         Task {
             do {

@@ -27,8 +27,17 @@ final class VPNAccessModel {
         statuses[service] ?? .unknown
     }
 
-    /// 画面が出ている間、外の状態を読み直す。
+    /// 設定を先に出し、画面が出ている間は外の状態を読み直す。
     func run() async {
+        if config == nil {
+            do {
+                config = try await backend.config()
+            } catch is AgentUnavailableError {
+                agentUnavailable = true
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
         while !Task.isCancelled {
             await refresh()
             try? await Task.sleep(for: .seconds(2))
@@ -148,7 +157,7 @@ private struct RuleList<Header: View>: View {
 
             Section {
                 LabeledContent("SSID") {
-                    Text(model.ssid ?? "読めない／未接続")
+                    Text(model.ssid ?? "読めない／Wi-Fi 未接続")
                 }
                 if !model.locationAuthorized {
                     Button("VPN Access を開いて許可する", action: openApp)
@@ -156,8 +165,6 @@ private struct RuleList<Header: View>: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")!)
                     }
                 }
-            } header: {
-                Text("今の Wi-Fi")
             } footer: {
                 if !model.locationAuthorized {
                     Text("位置情報サービスが許可されていないため、SSID を読めません。")
