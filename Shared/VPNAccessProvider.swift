@@ -6,7 +6,21 @@ struct VPNAccessProvider: PerchToolProvider {
     let backend: VPNAccessBackend
 
     func summary() async -> PerchToolSummary {
-        guard let snapshot = try? await backend.snapshot() else {
+        Self.summary(from: try? await backend.snapshot())
+    }
+
+    func status() async -> [PerchToolStatusItem] {
+        Self.status(from: try? await backend.snapshot())
+    }
+
+    /// 要約と状態を同じ snapshot から作り、常駐プロセスへの問い合わせを 1 回にする。
+    func report() async -> (summary: PerchToolSummary, status: [PerchToolStatusItem]) {
+        let snapshot = try? await backend.snapshot()
+        return (Self.summary(from: snapshot), Self.status(from: snapshot))
+    }
+
+    private static func summary(from snapshot: VPNAccessSnapshot?) -> PerchToolSummary {
+        guard let snapshot else {
             return PerchToolSummary(
                 symbol: "exclamationmark.triangle",
                 text: "常駐プロセスに接続できません",
@@ -48,8 +62,8 @@ struct VPNAccessProvider: PerchToolProvider {
         )
     }
 
-    func status() async -> [PerchToolStatusItem] {
-        guard let snapshot = try? await backend.snapshot() else {
+    private static func status(from snapshot: VPNAccessSnapshot?) -> [PerchToolStatusItem] {
+        guard let snapshot else {
             return [PerchToolStatusItem(label: "常駐プロセス", value: "接続できません", symbol: "exclamationmark.triangle", tone: .bad)]
         }
         var items = [

@@ -23,13 +23,13 @@ protocol VPNAccessBackend: Sendable {
 struct LocalBackend: VPNAccessBackend {
     func snapshot() async throws -> VPNAccessSnapshot {
         await LocationAccess.shared.waitUntilKnown()
-        let services = VPNServices.all().map(\.name)
+        let services = VPNServices.all()
         return VPNAccessSnapshot(
             config: VPNAccessConfigStore.load(),
             ssid: WiFi.currentSSID(),
             locationAuthorized: await LocationAccess.shared.isAuthorized,
-            services: services,
-            statuses: Dictionary(uniqueKeysWithValues: services.map { ($0, VPNServices.status(of: $0)) })
+            services: services.map(\.name),
+            statuses: Dictionary(services.map { ($0.name, VPNServices.status(of: $0)) }, uniquingKeysWith: { first, _ in first })
         )
     }
 

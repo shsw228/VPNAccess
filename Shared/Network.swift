@@ -53,7 +53,12 @@ enum VPNServices {
     }
 
     static func status(of name: String) -> VPNStatus {
-        guard let connection = connection(for: name) else { return .unknown }
+        guard let service = all().first(where: { $0.name == name }) else { return .unknown }
+        return status(of: service)
+    }
+
+    static func status(of service: VPNService) -> VPNStatus {
+        guard let connection = SCNetworkConnectionCreateWithServiceID(nil, service.id as CFString, nil, nil) else { return .unknown }
         switch SCNetworkConnectionGetStatus(connection) {
         case .connected: return .connected
         case .connecting: return .connecting
