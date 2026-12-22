@@ -48,6 +48,47 @@ struct VPNAccessProvider: PerchToolProvider {
         )
     }
 
+    func status() async -> [PerchToolStatusItem] {
+        guard let snapshot = try? await backend.snapshot() else {
+            return [PerchToolStatusItem(label: "常駐プロセス", value: "接続できません", symbol: "exclamationmark.triangle", tone: .bad)]
+        }
+        var items = [
+            PerchToolStatusItem(
+                label: "Wi-Fi",
+                value: snapshot.ssid ?? (snapshot.locationAuthorized ? "未接続" : "読めない（位置情報が未許可）"),
+                symbol: "wifi",
+                tone: snapshot.ssid == nil && !snapshot.locationAuthorized ? .warning : .neutral
+            ),
+        ]
+        let rules = snapshot.config.rules.filter { !$0.service.isEmpty }
+        for rule in rules {
+            let connected = snapshot.status(of: rule.service) == .connected
+            let item = if !rule.needsVPN(onSSID: snapshot.ssid) {
+                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "VPN 不要", symbol: "checkmark.shield", tone: .good)
+            } else if connected {
+                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "\(rule.service) で接続中", symbol: "lock.shield.fill", tone: .good)
+            } else {
+                PerchToolStatusItem(id: "rule:\(rule.id)", label: rule.title, value: "VPN が必要", symbol: "exclamationmark.shield", tone: .warning)
+            }
+            items.append(item)
+        }
+        var services: [String] = []
+        for rule in rules where !services.contains(rule.service) {
+            services.append(rule.service)
+        }
+        for service in services {
+            let status = snapshot.status(of: service)
+            items.append(PerchToolStatusItem(
+                id: "service:\(service)",
+                label: service,
+                value: status.label,
+                symbol: status == .connected ? "network" : "network.slash",
+                tone: status == .connected ? .good : .neutral
+            ))
+        }
+        return items
+    }
+
     func perform(_ actionID: String) async throws {
         let parts = actionID.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2, ["connect", "disconnect"].contains(parts[0]) else {

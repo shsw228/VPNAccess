@@ -24,7 +24,7 @@
 
 `--check` の JSON: `rule`（ルール名。合うルールが無ければ空）、`service`、`ssid`（読めなければ空）、`needs_vpn`（真偽値）、`status`（`connected` / `connecting` / `disconnecting` / `disconnected` / `unknown`）。
 
-`--summary` の `values`: `ssid`、`location`（`authorized` / `denied`）。
+`--summary` の `values`: `ssid`、`location`（`authorized` / `denied`）。`status`（Perch のダッシュボードに出す状態）: Wi-Fi、ルールごとの VPN の要否、VPN ごとの接続状態。
 
 ## 常駐プロセス
 
