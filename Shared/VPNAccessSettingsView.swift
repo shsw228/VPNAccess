@@ -95,9 +95,9 @@ final class VPNAccessModel {
         // SSID や VPN の状態が変わったら、常駐プロセスが知らせてくる。
         for await change in VPNAccessChanges.keepStreaming() {
             switch change {
-            case .changed: await refresh()
-            // つなぎ直したあとの状態を読み直す（切れている間の変化は知らされない）。
-            case .disconnected: await refresh()
+            // つながった直後と、変わったときに読み直す（つながっていない間の変化は知らされない）。
+            case .connected, .changed: await refresh()
+            case .disconnected: break
             }
         }
     }

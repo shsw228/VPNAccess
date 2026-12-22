@@ -50,10 +50,18 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
         await wait(upTo: .seconds(30)) { $0 != nil && $0 != .notDetermined }
     }
 
-    private func wait(upTo timeout: Duration, until done: (CLAuthorizationStatus?) -> Bool) async {
-        let deadline = ContinuousClock.now + timeout
-        while !done(status), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(100))
+    /// 答えが届いた知らせ（`didChange`）を待つ。上限を過ぎたら諦める。
+    private func wait(upTo timeout: Duration, until done: @escaping @Sendable (CLAuthorizationStatus?) -> Bool) async {
+        guard !done(status) else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                for await _ in NotificationCenter.default.notifications(named: LocationAccess.didChange) {
+                    if done(LocationAccess.shared.status) { return }
+                }
+            }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
         }
     }
 

@@ -110,6 +110,8 @@ enum VPNAccessAgentInfo {
 }
 
 enum VPNAccessChange: Sendable {
+    /// つながった。つながるまでの変化は知らされないので、読み直す。
+    case connected
     case changed
     /// つながりが切れた（常駐プロセスが無効、落ちた、など）。
     case disconnected
@@ -133,21 +135,25 @@ enum VPNAccessChanges {
             connection.resume()
             let proxy = connection.remoteObjectProxyWithErrorHandler { _ in disconnected() } as! VPNAccessAgentXPC
             proxy.subscribe { subscribed in
-                if !subscribed { disconnected() }
+                if subscribed { continuation.yield(.connected) } else { disconnected() }
             }
         }
     }
 
-    /// つながりが切れても、少し待ってつなぎ直し続ける（常駐プロセスは次に接続したときに launchd が起こす）。
+    /// つながっていたのに切れたら（常駐プロセスが落ちた）、すぐつなぎ直す（launchd が起こす）。
+    /// 最初からつながらない（常駐プロセスが無効など）ときは、つなぎ直さずに終わる。
     static func keepStreaming() -> AsyncStream<VPNAccessChange> {
         AsyncStream { continuation in
             let task = Task {
                 while !Task.isCancelled {
+                    var wasConnected = false
                     for await change in stream() {
+                        if case .connected = change { wasConnected = true }
                         continuation.yield(change)
                     }
-                    try? await Task.sleep(for: .seconds(2))
+                    guard wasConnected else { break }
                 }
+                continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
         }
