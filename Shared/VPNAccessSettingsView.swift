@@ -261,11 +261,11 @@ private struct RuleEditor: View {
                 }
             }
 
-            StringListSection(title: "対象の URL", items: $rule.urls, placeholder: "github.com/owner") {
+            StringListSection(title: "対象の URL", items: $rule.urls, prompt: "URL を入力して Return（例: github.com/owner）") {
                 Text("空なら、すべての URL に当てはまります。")
             }
 
-            StringListSection(title: "VPN 不要の SSID", items: $rule.directSSIDs, placeholder: "SSID") {
+            StringListSection(title: "VPN 不要の SSID", items: $rule.directSSIDs, prompt: "SSID を入力して Return") {
                 if let ssid = model.ssid, !rule.directSSIDs.contains(ssid) {
                     Button("今の SSID（\(ssid)）を足す") { rule.directSSIDs.append(ssid) }
                 }
@@ -288,7 +288,8 @@ private struct RuleEditor: View {
 private struct StringListSection<Footer: View>: View {
     let title: String
     @Binding var items: [String]
-    let placeholder: String
+    /// 末尾の入力欄に出す説明。項目と同じ列に並ぶので、ラベルは付けない。
+    let prompt: String
     @ViewBuilder let footer: Footer
     @State private var newItem = ""
 
@@ -298,7 +299,8 @@ private struct StringListSection<Footer: View>: View {
                 Text(item)
             }
             .onDelete { items.remove(atOffsets: $0) }
-            TextField("追加", text: $newItem, prompt: Text(placeholder))
+            TextField(title, text: $newItem, prompt: Text(prompt))
+                .labelsHidden()
                 .onSubmit {
                     let item = newItem.trimmingCharacters(in: .whitespacesAndNewlines)
                     newItem = ""
