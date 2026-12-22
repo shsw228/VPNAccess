@@ -127,9 +127,9 @@ struct VPNAccessSettingsView<Header: View>: View {
         .formStyle(.grouped)
     }
 
+    /// サンドボックスの拡張からはアプリのパスを開けないので、URL スキームで開く。
     private func openApp() {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.shsw228.vpnaccess") else { return }
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.open(URL(string: "vpnaccess://settings")!)
     }
 }
 

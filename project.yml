@@ -44,6 +44,9 @@ targets:
         LSUIElement: true
         NSLocationUsageDescription: VPN が要るかを Wi-Fi の SSID で判断するため
         NSLocationWhenInUseUsageDescription: VPN が要るかを Wi-Fi の SSID で判断するため
+        CFBundleURLTypes:
+          - CFBundleURLName: com.shsw228.vpnaccess
+            CFBundleURLSchemes: [vpnaccess]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shsw228.vpnaccess
